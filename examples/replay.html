@@ -1,0 +1,166 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="data:,">
+<title>Replay contract example</title>
+<style>
+*{box-sizing:border-box}body{margin:0;padding:24px;background:#e6ebf3;color:#18334e;font-family:Segoe UI,Arial,sans-serif}
+#player-shell{width:720px;max-width:100%;margin:0 auto}.stage-window{width:100%;aspect-ratio:1;overflow:hidden;border-radius:20px}
+#stage{width:720px;height:720px;padding:32px;display:flex;flex-direction:column;gap:18px;overflow:hidden;background:#f8fafc;transform-origin:top left}
+.eyebrow{font-size:18px;font-weight:600;color:#52677f}h1{font-size:36px;line-height:1.2;margin:8px 0 0;font-weight:700}
+svg{display:block;width:100%;height:100%;min-height:0}.scene{flex:1;min-height:0}
+.caption{background:#e0f2ed;border-radius:16px;padding:18px 22px;min-height:88px;display:flex;align-items:center}.caption strong{font-size:28px;line-height:1.3;font-weight:600}
+#controls{display:flex;gap:12px;align-items:center;padding:16px 0}button,select{background:white;border:1px solid #b5c5d5;color:#18334e;padding:8px 12px;border-radius:8px;font:16px Segoe UI,sans-serif}input{flex:1;min-width:40px;accent-color:#087e70}
+details{font-size:16px;line-height:1.5;padding:12px 0}details p{margin:12px 0}pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:14px}summary{cursor:pointer}
+body.export{padding:0;background:#f8fafc;overflow:hidden}body.export #player-shell{width:100vw;max-width:none}body.export .stage-window{height:100vh;aspect-ratio:auto;border-radius:0}body.export #controls,body.export details{display:none}
+</style>
+</head>
+<body>
+<div id="player-shell"><div class="stage-window"><main id="stage">
+  <header><div class="eyebrow">Synthetic example</div><h1 id="title"></h1></header>
+  <div class="scene"><svg id="scene" viewBox="0 0 656 430" role="img" aria-label="Recorded nodes and transfers"></svg></div>
+  <div class="caption"><strong id="event"></strong></div>
+</main></div>
+<nav id="controls" aria-label="Replay controls"><button id="play">Play</button><input id="scrub" type="range" min="0" max="6000" value="0" aria-label="Presentation time"><select id="speed" aria-label="Playback speed"><option value="0.5">0.5×</option><option value="1" selected>1×</option><option value="2">2×</option></select></nav>
+<details id="details"><summary>Episode details</summary><p id="description"></p><p id="summary"></p><p id="traffic"></p><p>Presentation time: <span id="time"></span> · <span id="identity"></span></p><pre id="record"></pre></details></div>
+<script>
+"use strict";
+// This JSON shape is only an example renderer's input, not a universal schema.
+const embeddedEpisode = {
+  format: "example-node-transfers-v1", id: "synthetic-relay", durationMs: 6000,
+  title: "Passing a code", description: "Follow a recorded value as two neighboring stations pass it along. Observer view; all events are synthetic.",
+  nodes: [
+    {id:"source",label:"Source",role:"Private observation",x:130,y:70},
+    {id:"relay",label:"Relay",role:"Intermediate station",x:520,y:215},
+    {id:"receiver",label:"Receiver",role:"Final station",x:130,y:360}
+  ],
+  links: [["source","relay"],["relay","receiver"]],
+  updates: [{timeMs:0,node:"source",value:"K7"},{timeMs:2200,node:"relay",value:"K7"},{timeMs:4500,node:"receiver",value:"K7"}],
+  transfers: [
+    {from:"source",to:"relay",startMs:800,endMs:2000,text:"Source code: K7"},
+    {from:"relay",to:"receiver",startMs:2500,endMs:4200,text:"Source code: K7"}
+  ],
+  events: [
+    {timeMs:0,title:"Only the source has K7",text:"Only the source observes K7. Other displayed values are still unknown."},
+    {timeMs:800,title:"Message sent to the relay",text:"Sending and delivery are separate recorded events."},
+    {timeMs:2200,title:"Relay records K7",text:"The displayed value comes from a recorded update, not from an inferred belief."},
+    {timeMs:2500,title:"K7 forwarded",text:"Presentation time controls the animation; the model is not called again."},
+    {timeMs:4500,title:"Receiver records K7",text:"All updates are now visible. Seek backward to replay the same events."}
+  ],
+  result:"K7 reached the receiver"
+};
+const exportMode = new URLSearchParams(location.search).get("export") === "1";
+document.body.classList.toggle("export", exportMode);
+const svg = document.getElementById("scene");
+const scrub = document.getElementById("scrub");
+const playButton = document.getElementById("play");
+let episode, currentMs = 0, playing = false, previousWallTime = null;
+function fitStage() {
+  const box=document.querySelector(".stage-window");
+  const scale=Math.min(box.clientWidth,box.clientHeight)/720;
+  document.getElementById("stage").style.transform="scale("+scale+")";
+}
+new ResizeObserver(fitStage).observe(document.querySelector(".stage-window"));
+function element(name, attributes={}, text="") {
+  const e = document.createElementNS("http://www.w3.org/2000/svg", name);
+  for (const [key,value] of Object.entries(attributes)) e.setAttribute(key, String(value));
+  if (text) e.textContent = text;
+  return e;
+}
+function append(name, attributes, text) {const e=element(name,attributes,text);svg.appendChild(e);return e;}
+function finite(n) {return typeof n === "number" && Number.isFinite(n);}
+function validate(data) {
+  if (!data || data.format !== "example-node-transfers-v1") throw new Error("Example renderer requires example-node-transfers-v1; use an environment-specific adapter for other records.");
+  if (!finite(data.durationMs) || data.durationMs < 0 || !Array.isArray(data.nodes) || !data.nodes.length) throw new Error("Invalid duration or nodes.");
+  const ids = new Set();
+  for (const n of data.nodes) {
+    if (!n.id || ids.has(n.id) || !finite(n.x) || !finite(n.y)) throw new Error("Invalid or duplicate node.");
+    ids.add(n.id);
+  }
+  for (const key of ["links","updates","transfers","events"]) if (!Array.isArray(data[key])) throw new Error("Missing array: "+key);
+  for (const [a,b] of data.links) if (!ids.has(a) || !ids.has(b)) throw new Error("Link references an unknown node.");
+  for (const u of data.updates) if (!ids.has(u.node) || !finite(u.timeMs) || u.timeMs < 0 || u.timeMs > data.durationMs) throw new Error("Invalid recorded update.");
+  for (const m of data.transfers) if (!ids.has(m.from) || !ids.has(m.to) || !finite(m.startMs) || !finite(m.endMs) || m.startMs < 0 || m.endMs <= m.startMs || m.endMs > data.durationMs) throw new Error("Invalid transfer timing or endpoint.");
+  for (const e of data.events) if (!finite(e.timeMs) || e.timeMs < 0 || e.timeMs > data.durationMs) throw new Error("Invalid caption time.");
+}
+function render(timeMs) {
+  if (!finite(timeMs)) throw new Error("seek requires a finite time in milliseconds.");
+  currentMs = Math.min(episode.durationMs, Math.max(0,timeMs));
+  svg.replaceChildren();
+  const defs=append("defs");
+  const marker=element("marker",{id:"arrow",viewBox:"0 0 10 10",refX:9,refY:5,markerWidth:7,markerHeight:7,orient:"auto"});
+  marker.appendChild(element("path",{d:"M 0 1 L 9 5 L 0 9",fill:"none",stroke:"#9bafc4","stroke-width":2}));defs.appendChild(marker);
+  const byId = new Map(episode.nodes.map(n=>[n.id,n]));
+  function ports(a,b) {
+    const dx=b.x-a.x,dy=b.y-a.y;
+    const inset=Math.min(0.5,106/Math.abs(dx),68/Math.abs(dy));
+    return {dx,dy,inset};
+  }
+  for (const [a,b] of episode.links) {
+    const from=byId.get(a),to=byId.get(b);
+    const {dx,dy,inset}=ports(from,to);
+    append("line",{x1:from.x+dx*inset,y1:from.y+dy*inset,x2:to.x-dx*inset,y2:to.y-dy*inset,stroke:"#b4c5d5","stroke-width":3,"marker-end":"url(#arrow)"});
+  }
+  for (const n of episode.nodes) {
+    const updates=episode.updates.filter(u=>u.node===n.id && u.timeMs<=currentMs);
+    const last=updates.at(-1);
+    const recent=last ? Math.max(0,1-(currentMs-last.timeMs)/700) : 0;
+    append("rect",{x:n.x-90,y:n.y-52,width:180,height:104,rx:18,fill:last?"#e0f2ed":"#ffffff",stroke:last?"#087e70":"#bbcbd9","stroke-width":2+recent*2});
+    append("text",{x:n.x,y:n.y-15,fill:"#18334e","font-size":24,"font-weight":600,"text-anchor":"middle"},n.label);
+    append("text",{x:n.x,y:n.y+32,fill:last?"#087e70":"#8498ac","font-family":"Segoe UI,Arial,sans-serif","font-size":36,"font-weight":700,"text-anchor":"middle"},last?String(last.value):"?");
+  }
+  const activeTransfers=[];
+  for (const m of episode.transfers) {
+    if (currentMs < m.startMs || currentMs >= m.endMs) continue;
+    const a=byId.get(m.from), b=byId.get(m.to), progress=(currentMs-m.startMs)/(m.endMs-m.startMs);
+    const {dx,dy,inset}=ports(a,b);
+    const p=inset+(1-2*inset)*progress;
+    const x=a.x+dx*p,y=a.y+dy*p;
+    append("circle",{cx:x,cy:y,r:12,fill:"#ed9b32",stroke:"#fff","stroke-width":3});
+    activeTransfers.push(a.label+" → "+b.label+": "+m.text);
+  }
+  document.getElementById("traffic").textContent=activeTransfers.length?activeTransfers.join("     ·     "):"No message in transit";
+  const event=episode.events.filter(e=>e.timeMs<=currentMs).at(-1);
+  document.getElementById("event").textContent=currentMs===episode.durationMs?episode.result:(event?.title || "Episode ready");
+  document.getElementById("summary").textContent=event?.text || "No event caption is recorded at this time.";
+  document.getElementById("time").textContent=(currentMs/1000).toFixed(1)+" s";
+  scrub.value=String(currentMs);
+}
+async function loadEpisode(data) {
+  validate(data);
+  playing=false;playButton.textContent="Play";
+  episode=structuredClone(data);
+  episode.updates.sort((a,b)=>a.timeMs-b.timeMs);
+  episode.events.sort((a,b)=>a.timeMs-b.timeMs);
+  window.episodeReplay.durationMs=episode.durationMs;
+  document.getElementById("title").textContent=episode.title;
+  document.getElementById("description").textContent=episode.description;
+  document.getElementById("identity").textContent=episode.id;
+  document.getElementById("record").textContent=JSON.stringify(episode,null,2);
+  scrub.max=String(episode.durationMs);
+  await document.fonts.ready;
+  fitStage();
+  render(0);
+}
+window.episodeReplay={durationMs:0,seek:render,loadEpisode};
+window.episodeReplay.ready=loadEpisode(embeddedEpisode);
+scrub.addEventListener("input",()=>{playing=false;playButton.textContent="Play";render(Number(scrub.value));});
+playButton.addEventListener("click",()=>{
+  if (exportMode) return;
+  if (currentMs>=episode.durationMs) render(0);
+  playing=!playing;previousWallTime=null;playButton.textContent=playing?"Pause":"Play";
+});
+function tick(now) {
+  if (playing && !exportMode && previousWallTime!==null) {
+    render(currentMs+(now-previousWallTime)*Number(document.getElementById("speed").value));
+    if (currentMs>=episode.durationMs) {playing=false;playButton.textContent="Play";}
+  }
+  previousWallTime=now;
+  if (!exportMode) requestAnimationFrame(tick);
+}
+if (!exportMode) requestAnimationFrame(tick);
+</script>
+</body>
+</html>

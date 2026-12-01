@@ -1,0 +1,34 @@
+{
+  "format": "example-node-transfers-v1",
+  "id": "synthetic-parallel-handoff",
+  "durationMs": 4000,
+  "title": "Parallel handoffs",
+  "description": "A second synthetic record uses five roles and two simultaneous deliveries.",
+  "nodes": [
+    {"id":"a","label":"Intake","role":"Recorded input","x":102,"y":70},
+    {"id":"b","label":"Planner","role":"Recorded assignment","x":328,"y":70},
+    {"id":"c","label":"Archive","role":"Recorded receipt","x":554,"y":70},
+    {"id":"d","label":"Worker 1","role":"Recorded output","x":180,"y":350},
+    {"id":"e","label":"Worker 2","role":"Recorded output","x":476,"y":350}
+  ],
+  "links": [["a","b"],["b","c"],["b","d"],["b","e"]],
+  "updates": [
+    {"timeMs":0,"node":"a","value":"2 tasks"},
+    {"timeMs":0,"node":"b","value":"Assigned"},
+    {"timeMs":2400,"node":"d","value":"Done"},
+    {"timeMs":2400,"node":"e","value":"Done"},
+    {"timeMs":3600,"node":"c","value":"Saved"}
+  ],
+  "transfers": [
+    {"from":"b","to":"d","startMs":500,"endMs":2000,"text":"Task A"},
+    {"from":"b","to":"e","startMs":500,"endMs":2000,"text":"Task B"},
+    {"from":"b","to":"c","startMs":2600,"endMs":3500,"text":"Recorded summary"}
+  ],
+  "events": [
+    {"timeMs":0,"title":"Two tasks assigned","text":"This example has a different topology and five roles; it is not a model experiment."},
+    {"timeMs":500,"title":"Two tasks sent","text":"Both transfers use the same recorded interval."},
+    {"timeMs":2400,"title":"Both tasks completed","text":"The displayed status is read from explicit updates, not inferred from a message."},
+    {"timeMs":2600,"title":"Results sent to the archive","text":"The exporter still uses the same browser API and command."}
+  ],
+  "result": "Both results saved"
+}

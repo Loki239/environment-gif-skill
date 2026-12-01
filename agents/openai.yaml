@@ -1,0 +1,4 @@
+interface:
+  display_name: "Environment GIFs"
+  short_description: "Animate recorded teamwork with physical object scenes"
+  default_prompt: "Use $visualize-environment to create a source-grounded object-story GIF from my environment and recorded episode."
